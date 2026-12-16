@@ -264,6 +264,23 @@ void testEventInjection()
     q.st.write(0x4016, 0);
     CHECK(!q.st.requeueEvent(0, 0) && rd(q, 0x4016) == 0);
     CHECK(!q.st.requeueEvent((1u << 31) | (4u << 8) | 0x80, 0) && rd(q, 0x4016) == 0);
+
+    /* A requeued event does not survive the client moving the guest (a reset to 0xFFF0): the firmware must not get the old interrupt. */
+    Fixture r;
+    r.vmcb.save.rip = 0x401000;
+    CHECK(r.st.requeueEvent((1u << 31) | 0xEC, 0));
+    r.vmcb.save.rip = 0xFFF0;
+    r.vmcb.save.cs.base = 0xFFFF0000;
+    CHECK(r.st.applyControls() == ((1u << 31) | 0xEC));
+    CHECK(r.vmcb.control.eventInj == 0 && rd(r, 0x4016) == 0);
+    /* Same RIP: delivered as before. */
+    CHECK(r.st.requeueEvent((1u << 31) | 0xEC, 0));
+    CHECK(r.st.applyControls() == 0 && r.vmcb.control.eventInj == ((1u << 31) | 0xEC));
+    /* The client wrote the injection itself after the requeue: it stands even at a new RIP. */
+    CHECK(r.st.requeueEvent((1u << 31) | 0xEC, 0));
+    r.st.write(0x4016, (1u << 31) | 0x30);
+    r.vmcb.save.rip = 0x2000;
+    CHECK(r.st.applyControls() == 0 && r.vmcb.control.eventInj == ((1u << 31) | 0x30));
 }
 
 void testRecordExit()

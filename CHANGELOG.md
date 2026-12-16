@@ -8,6 +8,8 @@
 - `hv_vcpu_write_msr(TSC)` and `hv_vcpu_set_tsc_relative` are applied.
 - CPUID: AMD-only and speculation-control bits that clients do not emulate are hidden (fixes a Linux guest panic on IBPB).
 - An injection cut short by the time slice stays pending instead of being lost.
+  It is dropped when the client moves the guest before it is delivered (a vCPU reset or SIPI): it used to be injected into the
+  restarted firmware, a likely cause of the hang after a guest reboot (not verified on hardware yet).
 - Per-vCPU ASID with FlushByAsid.
 - SVM and the `Hypervisor.framework` front end are on by default; `kern.hv_support` is set at boot. No boot-args are needed.
 - `hv_vm_create` requires the `com.apple.security.hypervisor` entitlement.

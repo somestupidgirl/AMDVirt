@@ -131,7 +131,7 @@ public:
     explicit VmcsState(amdvirt::vmcb::Vmcb *vmcb) : fVmcb(vmcb) { memset(fShadow, 0, sizeof(fShadow)); memset(fDr, 0, sizeof(fDr)); }
 
     void attach(amdvirt::vmcb::Vmcb *vmcb) { fVmcb = vmcb; }
-    void reset() { memset(fShadow, 0, sizeof(fShadow)); memset(fDr, 0, sizeof(fDr)); fTscAux = 0; }
+    void reset() { memset(fShadow, 0, sizeof(fShadow)); memset(fDr, 0, sizeof(fDr)); fTscAux = 0; fRequeued = false; }
 
     /* IA32_TSC_AUX of the guest (RDTSCP): the kext puts it in the real MSR while the guest runs. 32 bits. */
     uint64_t tscAux() const { return fTscAux; }
@@ -189,6 +189,8 @@ public:
             return R_INVALID_FIELD;
         StateMap m = mapField(enc);
         value &= mask(fieldBytes(enc));
+        if (enc == F_VMENTRY_IRQ_INFO)
+            fRequeued = false;          /* the client states the injection itself: it is its own now, not one requeueEvent left */
         switch (m.kind) {
         case KIND_EXT_DR:
             fDr[m.vmcbOff] = value;
@@ -240,8 +242,10 @@ public:
     /*
      * Turns the control fields into VMCB intercepts and event injection. Call right before every VMRUN.
      * Intercepts the host needs to stay in control are always on, whatever the client asked for.
+     * Returns the VMX interruption info of an event requeueEvent() left pending that was dropped because the client moved
+     * the guest elsewhere (a reset, INIT/SIPI) without stating it again; 0 otherwise.
      */
-    void applyControls()
+    uint32_t applyControls()
     {
         using namespace amdvirt::vmcb;
         Control &c = fVmcb->control;
@@ -306,6 +310,18 @@ public:
 
         fVmcb->save.rflags |= 2;                        /* bit 1 is always set */
 
+        /*
+         * An event requeueEvent() put back belongs to the instruction the guest was stopped at. On Intel the valid bit is clear after every
+         * exit, so a client that resets the vCPU (RIP 0xFFF0) or starts an AP (SIPI) never clears it: delivered now, the old guest's
+         * interrupt would land in the fresh firmware (EVENTINJ ignores IF) and send it through a stale IVT entry - the hang after a reboot.
+         */
+        uint32_t dropped = 0;
+        if (fRequeued && (fVmcb->save.rip != fRequeueRip || fVmcb->save.cs.base != fRequeueCsBase)) {
+            dropped = (uint32_t)get(F_VMENTRY_IRQ_INFO);
+            set(F_VMENTRY_IRQ_INFO, 0);
+        }
+        fRequeued = false;
+
         /* Event injection. */
         bool soft = false;
         uint32_t ev = eventInjFromVmx((uint32_t)get(F_VMENTRY_IRQ_INFO), &soft);
@@ -315,6 +331,7 @@ public:
             c.nextRip = fVmcb->save.rip + get(F_VMENTRY_INSTR_LEN);
         /* Like VM entry: the valid bit is consumed, the event is injected once. */
         set(F_VMENTRY_IRQ_INFO, get(F_VMENTRY_IRQ_INFO) & ~(1ull << 31));
+        return dropped;
     }
 
     /*
@@ -425,6 +442,9 @@ public:
         const uint32_t vmx = (1u << 31) | (svmInfo & (1u << 11)) | (vmxType << 8) | (svmInfo & 0xFF);
         set(F_VMENTRY_IRQ_INFO, vmx);
         set(F_VMENTRY_EXC_ERROR, (svmInfo & (1u << 11)) ? svmErr : 0);
+        fRequeued      = true;          /* for this RIP only, see applyControls() */
+        fRequeueRip    = fVmcb->save.rip;
+        fRequeueCsBase = fVmcb->save.cs.base;
         return true;
     }
 
@@ -466,6 +486,8 @@ private:
     uint64_t         fShadow[kNumFields];
     uint64_t         fDr[4];
     uint64_t         fTscAux = 0;
+    bool             fRequeued = false;     /* F_VMENTRY_IRQ_INFO holds an event requeueEvent() put back, not one the client wrote */
+    uint64_t         fRequeueRip = 0, fRequeueCsBase = 0;
 };
 
 } // namespace vmx

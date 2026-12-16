@@ -1157,8 +1157,15 @@ IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out)
                  (unsigned long long)v->control.nestedCr3);
     }
 
-    if (fVmx)
-        fVmcs.applyControls();      /* controls and event injection the client set through the VMCS */
+    if (fVmx) {
+        /* controls and event injection the client set through the VMCS */
+        if (const uint32_t dropped = fVmcs.applyControls()) {
+            static volatile SInt32 droppedLogged;
+            if (OSIncrementAtomic(&droppedLogged) < 20)
+                AMDVIRT_INFO("VmRun: vCPU %u was moved by the client (reset or SIPI, rip 0x%llx): the requeued injection %#x is dropped", fIndex,
+                         (unsigned long long)v->save.rip, dropped);
+        }
+    }
 
     uint64_t sliceAbs = 0;
     nanoseconds_to_absolutetime(kTimesliceNs, &sliceAbs);
