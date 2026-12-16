@@ -24,6 +24,7 @@ November 2026.
 | Guest TSC set by the client (`hv_vcpu_set_tsc_relative`, `hv_vcpu_write_msr`), on one and two vCPUs | ✅ |
 | Guest writes to the TSC (Windows at boot) | ✅ kept as a guest offset, the host clock is unchanged |
 | MSRs a client makes native (QEMU: STAR…TSC_AUX, TSC, SYSENTER, FS/GS base) | ✅ all swapped by VMRUN/VMLOAD or by the kext; other MSRs are refused and stay trapped |
+| `hv_vcpu_run_until`: FOREVER returns only for a kick, a deadline returns with exit reason 52 (`hvf-smoke` stage 4b) | ⏳ |
 | `hv_vm_destroy` while 4 threads map/protect/unmap (`hvf-race-test`, 220 rounds) | ✅ no crash, calls after the destroy are refused |
 | Linux guest TSC (Lima) | ❌ "TSC warped" (≈2000–2700 cycles), the guest uses HPET; a one-time per-core correction did not help, the host skew changes at run time |
 | Docker Desktop (8 GB) and UTM Windows (4 GB, 4 vCPU) at the same time | ✅ the Mac stays responsive (average latency 0.056 s over 3 min); Docker pins ~1 GB instead of 8 GB, both VMs together ~4.5 GB while Windows boots |

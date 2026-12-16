@@ -7,10 +7,11 @@
  * against Apple's framework; on a Ryzen with AMDVirt loaded it runs unchanged: ./build/hvf-smoke
  *
  * It checks: the VMX capability path, controls, registers, MSRs, FPU state, serial output through I/O exits, CPUID,
- * HLT, an EPT violation handled by mapping memory, hv_vcpu_interrupt from another thread, and error codes.
+ * HLT, an EPT violation handled by mapping memory, hv_vcpu_interrupt from another thread, hv_vcpu_run_until, and error codes.
  */
 #include <Hypervisor/Hypervisor.h>
 #include <inttypes.h>
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -136,7 +137,6 @@ static hv_vcpuid_t g_vcpu;
 
 static void *interrupter(void *arg)
 {
-    (void)arg;
     usleep(30 * 1000);
     hv_vcpuid_t v = g_vcpu;
     hv_return_t r = hv_vcpu_interrupt(&v, 1);
@@ -296,6 +296,30 @@ int main(void)
     pthread_join(th, NULL);
     EXPECT(kickResult == HV_SUCCESS, "hv_vcpu_interrupt from another thread succeeded");
     EXPECT(returns >= 3 && ext == returns, "hv_vcpu_run kept coming back with an external-interrupt exit (%d times)", returns);
+
+    printf("stage 4b: hv_vcpu_run_until\n");
+    {
+        /* The guest still spins at 0x1300. FOREVER: the end of a time slice is handled in the kernel, so the call comes back once, for the kick
+         * 30 ms later, not every ~10 ms as hv_vcpu_run does. A deadline: back once, when it passes, as the VMX preemption timer exits (52). */
+        mach_timebase_info_data_t tb;
+        mach_timebase_info(&tb);
+        const uint64_t ms = 1000000ull * tb.denom / tb.numer;
+        kickResult = HV_ERROR;
+        pthread_create(&th, NULL, interrupter, &kickResult);
+        uint64_t t0 = mach_absolute_time();
+        r = hv_vcpu_run_until(v, HV_DEADLINE_FOREVER);
+        uint64_t took = (mach_absolute_time() - t0) / ms;
+        pthread_join(th, NULL);
+        EXPECT(r == HV_SUCCESS && (rvmcs(v, VMCS_RO_EXIT_REASON) & 0xFFFF) == VMX_REASON_IRQ && took >= 25,
+               "run_until(FOREVER) came back once, for the kick (0x%x, exit reason %" PRIu64 ", after %" PRIu64 " ms)", (unsigned)r,
+               rvmcs(v, VMCS_RO_EXIT_REASON) & 0xFFFF, took);
+        t0 = mach_absolute_time();
+        r = hv_vcpu_run_until(v, t0 + 50 * ms);
+        took = (mach_absolute_time() - t0) / ms;
+        EXPECT(r == HV_SUCCESS && (rvmcs(v, VMCS_RO_EXIT_REASON) & 0xFFFF) == VMX_REASON_VMX_TIMER_EXPIRED && took >= 50,
+               "run_until(now + 50 ms) came back at its deadline (0x%x, exit reason %" PRIu64 ", after %" PRIu64 " ms)", (unsigned)r,
+               rvmcs(v, VMCS_RO_EXIT_REASON) & 0xFFFF, took);
+    }
 
     printf("stage 5: error codes\n");
     EXPECT(hv_vm_map(ram + 1, 0x200000, PAGE, HV_MEMORY_READ) != HV_SUCCESS, "an unaligned address is refused");

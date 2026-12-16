@@ -1,5 +1,6 @@
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
+#include <sys/proc.h>
 
 #include "KernelDecls.hpp"
 #include "MsrMap.hpp"
@@ -31,7 +32,7 @@ static_assert(sizeof(GuestGprs) == 112, "GuestGprs layout");
 
 namespace {
 
-const uint64_t kTimesliceNs = 10ull * 1000 * 1000;   /* return to userland at least every ~10 ms */
+const uint64_t kTimesliceNs = 10ull * 1000 * 1000;   /* hv_vcpu_run returns to userland at least every ~10 ms (run_until: see sliceEnds) */
 
 const uint64_t kGuestPat = 0x0007040600070406ull;   /* power-on default PAT */
 
@@ -1132,7 +1133,7 @@ void com_liamhnam_AMDVirtVm::kick()
         mp_cpus_call(1ull << cpu, 2 /* NOSYNC */, kickAction, nullptr);
 }
 
-IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out)
+IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out, uint64_t until)
 {
     IOReturn rc = kIOReturnSuccess;
     Vmcb *v = (Vmcb *)fVmcb.va;
@@ -1163,6 +1164,8 @@ IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out)
     uint64_t sliceAbs = 0;
     nanoseconds_to_absolutetime(kTimesliceNs, &sliceAbs);
     uint64_t deadline = mach_absolute_time() + sliceAbs;
+    if (until && until < deadline)
+        deadline = until;
     uint64_t code = 0;
     bool timeslice = false;
     uint32_t syntheticReason = 0;       /* VMX exit reason to report instead of an external interrupt (TPR below threshold) */
@@ -1189,6 +1192,38 @@ IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out)
      */
     unsigned deferrals = 0;
     auto injectionWaiting = [&]() { return (v->control.eventInj & (1u << 31)) != 0 && deferrals < 16; };
+
+    /*
+     * After an exit handled here: true when the run ends now (the caller breaks out of the loop). hv_vcpu_run returns at the end of every
+     * time slice. hv_vcpu_run_until "does not return on VMEXITs that were handled transparently" (hv.h), and the end of a slice is one of
+     * those, so it starts the next slice instead. It still returns for a signal or an exiting process (a thread in the kernel takes
+     * neither), and at its deadline as Intel's VMX preemption timer would (exit reason 52).
+     * ponytail: the deadline is seen at the next exit handled here (host interrupts, about every scheduler tick), not to the microsecond;
+     * arm a timer_call that kicks this vCPU if a client needs it exact.
+     */
+    auto mustReturnToUser = []() {
+        if (proc_issignal(proc_selfpid(), (sigset_t)~0u))
+            return true;
+        proc_t p = proc_self();
+        const bool exiting = !p || proc_exiting(p);
+        if (p)
+            proc_rele(p);
+        return exiting;
+    };
+    auto sliceEnds = [&]() -> bool {
+        const uint64_t now = mach_absolute_time();
+        if (now < deadline || injectionWaiting())
+            return false;
+        if (until && now < until && !mustReturnToUser()) {
+            deadline = now + sliceAbs < until ? now + sliceAbs : until;
+            return false;
+        }
+        timeslice = true;
+        if (until && now >= until)
+            syntheticReason = amdvirt::vmx::VMX_TIMER_EXPIRED;
+        takePendingEvent();
+        return true;
+    };
 
     bool rescanned  = false;          /* CPUs that came online after the kext started: look for them once per run */
     bool needRescan = false;
@@ -1390,11 +1425,8 @@ IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out)
                 v->control.eventInjErr = v->control.exitIntInfoErr;
             }
             /* The host needed the CPU. It has it now; run on unless the slice is over. */
-            if (mach_absolute_time() >= deadline && !injectionWaiting()) {
-                timeslice = true;
-                takePendingEvent();
+            if (sliceEnds())
                 break;
-            }
             continue;
         }
 
@@ -1417,11 +1449,8 @@ IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out)
             static volatile SInt32 tscWriteLogged;
             if (OSIncrementAtomic(&tscWriteLogged) < 20)
                 AMDVIRT_INFO("VmRun: vCPU %u guest wrote its TSC (0x%llx), kept as a TSC offset", fIndex, (unsigned long long)want);
-            if (mach_absolute_time() >= deadline && !injectionWaiting()) {
-                timeslice = true;
-                takePendingEvent();
+            if (sliceEnds())
                 break;
-            }
             continue;
         }
 
@@ -1464,11 +1493,8 @@ IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out)
                     takePendingEvent();
                     break;
                 }
-                if (mach_absolute_time() >= deadline && !injectionWaiting()) {
-                    timeslice = true;
-                    takePendingEvent();
+                if (sliceEnds())
                     break;
-                }
                 continue;
             }
         }
@@ -1485,11 +1511,8 @@ IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out)
                     reclaimPages = kChunk / 4096;
                     continue;
                 }
-                if (mach_absolute_time() >= deadline && !injectionWaiting()) {
-                    timeslice = true;
-                    takePendingEvent();
+                if (sliceEnds())
                     break;
-                }
                 continue;
             }
         }
@@ -1663,7 +1686,7 @@ IOReturn com_liamhnam_AMDVirtVm::vmcsReadMany(const AMDVirtReadMany *in, AMDVirt
     return kIOReturnSuccess;
 }
 
-IOReturn com_liamhnam_AMDVirtVm::runEx(const AMDVirtRunIn *in, AMDVirtRunOut *out)
+IOReturn com_liamhnam_AMDVirtVm::runEx(const AMDVirtRunIn *in, AMDVirtRunOut *out, uint64_t until)
 {
     bzero(out, sizeof(*out));
     if (in->nWrites > AMDVIRT_RUN_MAX_WRITES)
@@ -1683,7 +1706,7 @@ IOReturn com_liamhnam_AMDVirtVm::runEx(const AMDVirtRunIn *in, AMDVirtRunOut *ou
         }
     }
     if (!(in->flags & AMDVIRT_RUN_NO_RUN)) {
-        rc = run((in->flags & AMDVIRT_RUN_SKIP) != 0, &out->exit);
+        rc = run((in->flags & AMDVIRT_RUN_SKIP) != 0, &out->exit, until);
         if (rc != kIOReturnSuccess)
             return rc;
     }

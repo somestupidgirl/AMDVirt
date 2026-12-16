@@ -149,8 +149,10 @@ public:
     IOReturn reset(uint16_t cs, uint16_t ip);
     IOReturn getRegs(AMDVirtRegs *out);
     IOReturn setRegs(const AMDVirtRegs *in);
-    IOReturn run(bool skipInstruction, AMDVirtExit *out);
-    IOReturn runEx(const AMDVirtRunIn *in, AMDVirtRunOut *out);            /* VmRunEx: apply, run, report in one call */
+    /* `until`: 0 for hv_vcpu_run (back to userland at the end of every time slice), else hv_vcpu_run_until's deadline in mach absolute
+     * time (~0 is HV_DEADLINE_FOREVER): the run ends only on an exit for the client, a kick, a signal, or the deadline. */
+    IOReturn run(bool skipInstruction, AMDVirtExit *out, uint64_t until = 0);
+    IOReturn runEx(const AMDVirtRunIn *in, AMDVirtRunOut *out, uint64_t until = 0);   /* VmRunEx: apply, run, report in one call */
     IOReturn vmcsReadMany(const AMDVirtReadMany *in, AMDVirtReadManyOut *out);
 
     /* VMX mode (AMDVIRT_VMCREATE_VMX): the Hypervisor.framework view of the guest. */

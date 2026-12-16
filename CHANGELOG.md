@@ -9,6 +9,9 @@
 - CPUID: AMD-only and speculation-control bits that clients do not emulate are hidden (fixes a Linux guest panic on IBPB).
 - An injection cut short by the time slice stays pending instead of being lost.
 - Per-vCPU ASID with FlushByAsid.
+- `hv_vcpu_run_until` is implemented: with `HV_DEADLINE_FOREVER` (what QEMU uses) the end of a time slice is handled in the kernel
+  instead of coming back as an external-interrupt exit every 10 ms; a signal, an exiting process or `hv_vcpu_interrupt` still end the run.
+  A finite deadline ends it with exit reason 52 (VMX preemption timer), to within a scheduler tick. New check: `hvf-smoke` stage 4b.
 - SVM and the `Hypervisor.framework` front end are on by default; `kern.hv_support` is set at boot. No boot-args are needed.
 - `hv_vm_create` requires the `com.apple.security.hypervisor` entitlement.
 - Guest memory is pinned lazily: `hv_vm_map` only records the range, the guest's first touch pins the 2 MiB block around the page.

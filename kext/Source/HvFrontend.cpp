@@ -1050,9 +1050,9 @@ void dbgRecord(HvVcpu *v)
     }
 }
 
-kern_return_t tVcpuRun(void *target, uint64_t arg)
+/* hv_vcpu_run (`until` 0) and hv_vcpu_run_until (its deadline, see com_liamhnam_AMDVirtVm::run). */
+kern_return_t runVcpu(void *target, uint64_t until)
 {
-    note(HV_THREAD_TRAP, 0, arg);
     HvVcpu *v = static_cast<HvVcpu *>(target);
     if (!v)
         return kHvNoDev;
@@ -1302,7 +1302,7 @@ kern_return_t tVcpuRun(void *target, uint64_t arg)
         }
     }
     const uint64_t inRax = regs.rax, inRcx = regs.rcx, inRdx = regs.rdx;       /* what the client set before this entry */
-    IOReturn rc = cpu->runEx(&v->in, &v->out);
+    IOReturn rc = cpu->runEx(&v->in, &v->out, until);
     if (rc != kIOReturnSuccess) {
         static volatile SInt32 failed;
         if (!v->vm->hyperkit && OSIncrementAtomic(&failed) < 30)
@@ -1402,6 +1402,19 @@ kern_return_t tVcpuRun(void *target, uint64_t arg)
         }
     }
     return kHvOk;
+}
+
+kern_return_t tVcpuRun(void *target, uint64_t arg)
+{
+    note(HV_THREAD_TRAP, 0, arg);
+    return runVcpu(target, 0);
+}
+
+/* hv_vcpu_run_until: `arg` is the deadline in mach absolute time, HV_DEADLINE_FOREVER (~0) for none. 0 has passed already: 1 is the same. */
+kern_return_t tVcpuRunUntil(void *target, uint64_t arg)
+{
+    note(HV_THREAD_TRAP, 1, arg);
+    return runVcpu(target, arg ? arg : 1);
 }
 
 /* hv_vcpu_interrupt: `arg` is a mask of vCPU ids. */
@@ -1565,8 +1578,8 @@ kern_return_t threadGuarded(void *target, uint64_t arg)
 /* Task traps: 0 vm_create, 1 vm_destroy, 4 vm_map, 5 vm_unmap, 6 vm_protect, 7 vm_sync_tsc, 12 vcpu_create, 13 vcpu_interrupt are real; the rest is logged and answered per mode. */
 const hv_trap_t kTaskTable[kTraps] = {tVmCreate, tVmDestroy, S(0, 2), S(0, 3), TG(tVmMap), TG(tVmUnmap), TG(tVmProtect), TG(tVmSyncTsc),
                                       S(0, 8), S(0, 9), S(0, 10), S(0, 11), TG(tVcpuCreate), TG(tVcpuInterrupt), S(0, 14), S(0, 15)};
-/* Thread traps: 0 run, 1 run_until (the deadline is not honoured yet), 2 invalidate_tlb, 3/4 managed MSRs on/off, 10 set_msr_access, 5 vcpu_destroy, 7 read slot, 11 sync special regs, 12 capability of a writable slot are real. */
-const hv_trap_t kThreadTable[kTraps] = {VG(tVcpuRun), VG(tVcpuRun), VG(tInvalidateTlb), VG(tEnableManaged), VG(tDisableManaged), VG(tVcpuDestroy),
+/* Thread traps: 0 run, 1 run_until, 2 invalidate_tlb, 3/4 managed MSRs on/off, 10 set_msr_access, 5 vcpu_destroy, 7 read slot, 11 sync special regs, 12 capability of a writable slot are real. */
+const hv_trap_t kThreadTable[kTraps] = {VG(tVcpuRun), VG(tVcpuRunUntil), VG(tInvalidateTlb), VG(tEnableManaged), VG(tDisableManaged), VG(tVcpuDestroy),
                                         S(1, 6), VG(tReadSlot), S(1, 8), VG(tSetApicAddress), VG(tSetMsrAccess), VG(tSyncSpecial), VG(tCapWrite),
                                         S(1, 13), S(1, 14), S(1, 15)};
 #undef VG
