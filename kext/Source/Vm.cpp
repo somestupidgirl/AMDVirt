@@ -1,6 +1,5 @@
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
-#include <sys/proc.h>
 
 #include "KernelDecls.hpp"
 #include "MsrMap.hpp"
@@ -1196,25 +1195,17 @@ IOReturn com_liamhnam_AMDVirtVm::run(bool skipInstruction, AMDVirtExit *out, uin
     /*
      * After an exit handled here: true when the run ends now (the caller breaks out of the loop). hv_vcpu_run returns at the end of every
      * time slice. hv_vcpu_run_until "does not return on VMEXITs that were handled transparently" (hv.h), and the end of a slice is one of
-     * those, so it starts the next slice instead. It still returns for a signal or an exiting process (a thread in the kernel takes
-     * neither), and at its deadline as Intel's VMX preemption timer would (exit reason 52).
+     * those, so it starts the next slice instead. It still returns when the thread has an AST pending (hv_ast_pending: the scheduler wants
+     * the CPU, a signal, the process exiting - a thread in the kernel is only preempted for urgent ones and takes no signals), and at its
+     * deadline as Intel's VMX preemption timer would (exit reason 52).
      * ponytail: the deadline is seen at the next exit handled here (host interrupts, about every scheduler tick), not to the microsecond;
      * arm a timer_call that kicks this vCPU if a client needs it exact.
      */
-    auto mustReturnToUser = []() {
-        if (proc_issignal(proc_selfpid(), (sigset_t)~0u))
-            return true;
-        proc_t p = proc_self();
-        const bool exiting = !p || proc_exiting(p);
-        if (p)
-            proc_rele(p);
-        return exiting;
-    };
     auto sliceEnds = [&]() -> bool {
         const uint64_t now = mach_absolute_time();
         if (now < deadline || injectionWaiting())
             return false;
-        if (until && now < until && !mustReturnToUser()) {
+        if (until && now < until && !hv_ast_pending()) {
             deadline = now + sliceAbs < until ? now + sliceAbs : until;
             return false;
         }
