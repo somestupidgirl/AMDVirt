@@ -9,6 +9,8 @@
 - CPUID: AMD-only and speculation-control bits that clients do not emulate are hidden (fixes a Linux guest panic on IBPB).
 - An injection cut short by the time slice stays pending instead of being lost.
 - Per-vCPU ASID with FlushByAsid.
+- A VM can have up to 64 vCPUs, as on a real Mac (the core refused the 17th although the front end allowed 64).
+- The kext build tracks header dependencies: a changed header rebuilds every object that includes it.
 - SVM and the `Hypervisor.framework` front end are on by default; `kern.hv_support` is set at boot. No boot-args are needed.
 - `hv_vm_create` requires the `com.apple.security.hypervisor` entitlement.
 - Guest memory is pinned lazily: `hv_vm_map` only records the range, the guest's first touch pins the 2 MiB block around the page.

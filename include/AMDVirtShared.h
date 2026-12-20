@@ -19,7 +19,7 @@ extern "C" {
 #define AMDVIRT_SERVICE_NAME "com_liamhnam_AMDVirt"
 #define AMDVIRT_MAX_CPUS 64
 /* Largest number of vCPUs in one VM. */
-#define AMDVIRT_MAX_VCPUS_PER_VM 16
+#define AMDVIRT_MAX_VCPUS_PER_VM 64      /* as AppleHV and the native front end (HvFrontend kMaxVcpus) */
 
 /*
  * IOUserClient selectors. Add new ones at the end.
